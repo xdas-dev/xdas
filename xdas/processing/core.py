@@ -122,7 +122,7 @@ def _load(da):
     return da.load()
 
 
-def _dump(chunk, path, encoding, engine):
+def _dump(chunk, path, encoding=None, engine="xdas"):
     """Write *chunk* to *path* and return it virtually. Egress unit of work."""
     if engine == "zarr":
       chunk.to_zarr(path, encoding=encoding)
@@ -1181,13 +1181,13 @@ class DataArrayWriter:
         self,
         dirpath,
         encoding=None,
-        engine="xdas",
         max_buffers=1,
         max_workers=1,
         create_dirs=False,
         dim="first",
         pool="threads",
         mode="overwrite",
+        engine="xdas",
     ):
         dirpath = str(dirpath) if isinstance(dirpath, Path) else dirpath
         if create_dirs:
