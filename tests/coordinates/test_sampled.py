@@ -698,6 +698,39 @@ class TestSampledCoordinateSlicing:
         sliced = coord[:]
         assert sliced.equals(coord)
 
+    def test_slice_strided_matches_values(self):
+        # Single-segment and multi-segment coordinates across all start/stop/step
+        # combinations, including empty strided slices and unaligned bounds.
+        coords = [
+            SampledCoordinate(
+                {"tie_values": [0.0], "tie_lengths": [10], "sampling_interval": 1.0}
+            ),
+            SampledCoordinate(
+                {
+                    "tie_values": [0.0, 10.0, 30.0],
+                    "tie_lengths": [5, 1, 4],
+                    "sampling_interval": 1.0,
+                }
+            ),
+        ]
+        for coord in coords:
+            values = coord.values
+            n = len(coord)
+            for step in range(1, 6):
+                for start in range(n + 1):
+                    for stop in range(n + 1):
+                        sliced = coord[start:stop:step]
+                        npt.assert_array_equal(sliced.values, values[start:stop:step])
+
+    def test_slice_strided_dataarray(self):
+        coord = SampledCoordinate(
+            {"tie_values": [0.0, 10.0], "tie_lengths": [5, 5], "sampling_interval": 1.0}
+        )
+        da = xd.DataArray(np.arange(10, dtype=float), {"time": coord})
+        sliced = da.isel(time=slice(0, 10, 3))
+        npt.assert_array_equal(sliced.values, np.array([0.0, 3.0, 6.0, 9.0]))
+        npt.assert_array_equal(sliced["time"].values, np.array([0.0, 3.0, 11.0, 14.0]))
+
 
 class TestSampledCoordinateDecimate:
     def test_decimate(self):
