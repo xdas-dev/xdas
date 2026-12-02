@@ -20,6 +20,7 @@ from queue import Queue
 from tempfile import TemporaryDirectory
 
 import numpy as np
+import datetime
 import obspy
 import pandas as pd
 import zmq
@@ -1154,6 +1155,10 @@ class DataArrayWriter:
         pipeline at the same `dirpath` reflects only the new run. With
         ``"append"``, existing chunk files are kept and new ones continue
         the numbering, so a rerun accumulates onto the previous output.
+    format: {"time", "number"}, default="time"
+        With ``"time"``, chunk files are named after their time.
+        With ``"number"``, chunk files are named after their chunk number.
+
 
     Examples
     --------
@@ -1183,6 +1188,7 @@ class DataArrayWriter:
         dim="first",
         pool="threads",
         mode="overwrite",
+        format="number",
     ):
         dirpath = str(dirpath) if isinstance(dirpath, Path) else dirpath
         if create_dirs:
@@ -1211,6 +1217,7 @@ class DataArrayWriter:
         self._futures = []
         self._results = []
         self._count = count
+        self._format = format
 
     def submit(self, chunk):
         """
@@ -1230,9 +1237,23 @@ class DataArrayWriter:
             future = self._futures.pop(0)
             result = future.result()
             self._results.append(result)
-        path = os.path.join(self.dirpath, f"{self._count:09d}")
+        if self._format == "time":
+          try:
+            date = np.datetime64(np.datetime_as_string(chunk["time"][0])).astype("datetime64[us]").astype(datetime.datetime)
+          except Exception as e:
+            raise TypeError(f"Requested format {self._format} not available in chunk. chunk.dims = {chunk.dims}. Error is: {e}")
+          day = date.date().strftime("%Y-%m-%d")
+          day_time = date.strftime("%H%M%S")
+          day_path = os.path.join(self.dirpath, day)
+          os.makedirs(day_path, exist_ok=True)
+          path = os.path.join(day_path, day_time)
+        elif self._format == "number":
+          path = os.path.join(self.dirpath, f"{self._count:09d}")
+        else:
+          raise TypeError(f"Output format '{self._format}' not recognized.")
         self._futures.append(self._executor.submit(_dump, chunk, path, self.encoding))
         self._count += 1
+        
 
     def write(self, chunk):
         """Alias for :meth:`submit`."""
