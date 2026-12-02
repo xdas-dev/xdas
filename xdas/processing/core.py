@@ -1188,7 +1188,7 @@ class DataArrayWriter:
         dim="first",
         pool="threads",
         mode="overwrite",
-        format="time",
+        format="number",
     ):
         dirpath = str(dirpath) if isinstance(dirpath, Path) else dirpath
         if create_dirs:
@@ -1238,7 +1238,10 @@ class DataArrayWriter:
             result = future.result()
             self._results.append(result)
         if self._format == "time":
-          date = np.datetime64(np.datetime_as_string(chunk["time"][0])).astype("datetime64[us]").astype(datetime.datetime)
+          try:
+            date = np.datetime64(np.datetime_as_string(chunk["time"][0])).astype("datetime64[us]").astype(datetime.datetime)
+          except Exception as e:
+            raise TypeError(f"Requested format {self._format} not available in chunk. chunk.dims = {chunk.dims}. Error is: {e}")
           day = date.date().strftime("%Y-%m-%d")
           day_time = date.strftime("%H%M%S")
           day_path = os.path.join(self.dirpath, day)
