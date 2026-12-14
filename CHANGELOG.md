@@ -15,6 +15,7 @@ Changes that break existing code are flagged **Breaking**.
 - Fix loading a multi-file array sliced to end exactly on a file boundary, which failed on HDF5 2.x (#97, reported by @Jaapel) (@atrabattoni).
 - Fix strided slicing of `SampledCoordinate`, which could drop trailing samples or overshoot `stop` (#95) (@chenyangsu).
 - Fix `DataArray.from_xarray` turning non-dimensional coordinates into new dimensions; a coordinate spanning several dimensions now raises a clear error, and empty attributes come back as `None` (@atrabattoni).
+- Fix `SampledCoordinate` truncating a datetime step finer than its start (a 10 ms step from a start given to the second), which collapsed every sample onto the start (@atrabattoni).
 
 ## [0.2.10] - 2026-10-16
 

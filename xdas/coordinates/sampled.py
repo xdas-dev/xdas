@@ -140,6 +140,15 @@ class SampledCoordinate(AxisCoordinate, ctype="sampled"):
                 raise ValueError(
                     "`sampling_interval` must be timedelta64 for datetime64 `tie_values`"
                 )
+            if dtype is None and np.issubdtype(tie_values.dtype, np.datetime64):
+                # A step finer than the start values' resolution (a 10 ms step
+                # from a start given to the second) refines the resolution
+                # rather than being truncated to zero by it.
+                tie_values = tie_values.astype(
+                    np.result_type(
+                        tie_values.dtype, np.asarray(sampling_interval).dtype
+                    )
+                )
 
             # sampling_denominator
             if not np.ndim(sampling_denominator) == 0:

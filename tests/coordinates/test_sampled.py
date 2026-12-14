@@ -150,6 +150,26 @@ class TestSamplingRatio:
         assert legacy.equals(ratio)
         assert legacy._sampling_ratio == ratio._sampling_ratio
 
+    def test_step_finer_than_start_refines_the_resolution(self):
+        # Regression: a 10 ms step from a start given to the second was
+        # normalised to the start's resolution, i.e. truncated to 0 s.
+        coord = SampledCoordinate.from_block(
+            np.datetime64("2026-01-01T00:00:00"), 3, np.timedelta64(10, "ms")
+        )
+        assert coord.dtype == np.dtype("datetime64[ms]")
+        assert coord.get_sampling_interval() == 0.01
+        npt.assert_array_equal(
+            coord.values,
+            np.array(
+                [
+                    "2026-01-01T00:00:00.000",
+                    "2026-01-01T00:00:00.010",
+                    "2026-01-01T00:00:00.020",
+                ],
+                dtype="datetime64[ms]",
+            ),
+        )
+
     def test_integer_ratio_is_gcd_reduced(self):
         coord = SampledCoordinate(
             {
