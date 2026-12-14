@@ -10,6 +10,7 @@ Changes that break existing code are flagged **Breaking**.
 ## [0.2.11] - 2026-12-15
 
 ### Fixed
+- Fix `Trigger` failing on a sampled time coordinate when run in chunks (@atrabattoni).
 - Fix `to_netcdf` failing on virtual arrays with h5netcdf 1.9 (`'Variable' object has no attribute '_ensure_dim_id'`) (@atrabattoni).
 - Fix loading a multi-file array sliced to end exactly on a file boundary, which failed on HDF5 2.x (#97, reported by @Jaapel) (@atrabattoni).
 - Fix strided slicing of `SampledCoordinate`, which could drop trailing samples or overshoot `stop` (#95) (@chenyangsu).
