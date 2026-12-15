@@ -71,7 +71,6 @@ class VirtualArray(VirtualBackend, vtype="hdf5"):
         file._variables[name] = variable
         variable._attach_dim_scales()
         variable._attach_coords()
-        variable._ensure_dim_id()
         return variable
 
 
