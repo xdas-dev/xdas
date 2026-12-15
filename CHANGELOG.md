@@ -7,11 +7,13 @@ Changes that break existing code are flagged **Breaking**.
 
 ## [Unreleased]
 
+## [0.2.11] - 2026-12-15
+
 ### Fixed
-- `SampledCoordinate` strided slicing now matches NumPy slice bounds instead of dropping trailing samples or overshooting `stop` (@chenyangsu).
-- `DataArray.from_xarray` no longer turns every non-dimensional coordinate into a new dimension: a coordinate keeps the dimension it spans in xarray, and one spanning several raises a clear error. Empty attributes come back as `None`, so an array without attributes equals its round trip through `to_xarray` (@atrabattoni).
-- Loading a multi-file array sliced so that it ends exactly on a file boundary no longer fails with `OSError: Can't synchronously read data (can't get selection bounds)` on HDF5 2.x: the slice no longer keeps an empty piece of the next file (#97, reported by @Jaapel) (@atrabattoni).
-- Writing a virtual array with `to_netcdf` no longer fails with `AttributeError: 'Variable' object has no attribute '_ensure_dim_id'` on h5netcdf 1.9.0 and later (@atrabattoni).
+- Fix `to_netcdf` failing on virtual arrays with h5netcdf 1.9 (`'Variable' object has no attribute '_ensure_dim_id'`) (@atrabattoni).
+- Fix loading a multi-file array sliced to end exactly on a file boundary, which failed on HDF5 2.x (#97, reported by @Jaapel) (@atrabattoni).
+- Fix strided slicing of `SampledCoordinate`, which could drop trailing samples or overshoot `stop` (#95) (@chenyangsu).
+- Fix `DataArray.from_xarray` turning non-dimensional coordinates into new dimensions; a coordinate spanning several dimensions now raises a clear error, and empty attributes come back as `None` (@atrabattoni).
 
 ## [0.2.10] - 2026-10-16
 
@@ -274,7 +276,8 @@ Changes that break existing code are flagged **Breaking**.
 
 Initial stable version.
 
-[unreleased]: https://github.com/xdas-dev/xdas/compare/0.2.10...HEAD
+[unreleased]: https://github.com/xdas-dev/xdas/compare/0.2.11...HEAD
+[0.2.11]: https://github.com/xdas-dev/xdas/compare/0.2.10...0.2.11
 [0.2.10]: https://github.com/xdas-dev/xdas/compare/0.2.9...0.2.10
 [0.2.9]: https://github.com/xdas-dev/xdas/compare/0.2.8...0.2.9
 [0.2.8]: https://github.com/xdas-dev/xdas/compare/0.2.7...0.2.8
