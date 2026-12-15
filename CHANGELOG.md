@@ -11,6 +11,7 @@ Changes that break existing code are flagged **Breaking**.
 - `SampledCoordinate` strided slicing now matches NumPy slice bounds instead of dropping trailing samples or overshooting `stop` (@chenyangsu).
 - `DataArray.from_xarray` no longer turns every non-dimensional coordinate into a new dimension: a coordinate keeps the dimension it spans in xarray, and one spanning several raises a clear error. Empty attributes come back as `None`, so an array without attributes equals its round trip through `to_xarray` (@atrabattoni).
 - Loading a multi-file array sliced so that it ends exactly on a file boundary no longer fails with `OSError: Can't synchronously read data (can't get selection bounds)` on HDF5 2.x: the slice no longer keeps an empty piece of the next file (#97, reported by @Jaapel) (@atrabattoni).
+- Writing a virtual array with `to_netcdf` no longer fails with `AttributeError: 'Variable' object has no attribute '_ensure_dim_id'` on h5netcdf 1.9.0 and later (@atrabattoni).
 
 ## [0.2.10] - 2026-10-16
 
