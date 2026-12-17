@@ -15,6 +15,11 @@ import math
 
 import numpy as np
 import scipy.signal as sp
+try:
+    import cupy as cp
+    import cupyx
+except ImportError:
+    pass
 
 from ..coordinates import Coordinate, InterpCoordinate, get_sampling_interval
 from ..coordinates.core import parse_scalar_delta, quantization_tolerance, step_value
@@ -138,13 +143,17 @@ class SOSFilter(Atom):
         Dimension to filter along.  Defaults to ``"last"``.
     parallel : int, bool, or None, optional
         Worker count for parallelisation.
+    gpu : bool, or None, optional
+        Should we run on GPU or CPU?
+
     """
 
-    def __init__(self, sos, dim="last", parallel=None):
+    def __init__(self, sos, dim="last", parallel=None, gpu=None):
         super().__init__()
         self.sos = sos
         self.dim = dim
         self.parallel = parallel
+        self.gpu = gpu
         self.axis = State(...)
         self.zi = State(...)
 
@@ -155,29 +164,41 @@ class SOSFilter(Atom):
         dim = self._dim_name(da)
         if dim == chunk_dim:
             n_sections = self.sos.shape[0]
+            dim_inter_zi = 4 if self.gpu else 2
             shape = (n_sections,) + tuple(
-                2 if index == self.axis else element
+                dim_inter_zi if index == self.axis else element
                 for index, element in enumerate(da.shape)
             )
-            self.zi = State(np.zeros(shape))
+            xp = cp if self.gpu else np
+            self.zi = State(xp.zeros(shape))
         else:
             self.zi = State(None)
 
     def call(self, da, **flags):
         """Apply the SOS filter to *da*, updating the state if chunked."""
         across = int(self.axis == 0)
+        args = (self.sos, da.values, self.axis)
+        if self.gpu:
+            func = cupyx.scipy.signal.sosfilt
+            args = (self.sos, cp.asarray(da.values), self.axis)
         if self.zi is None:
-            func = parallelize((None, across), across, self.parallel)(sp.sosfilt)
-            data = func(self.sos, da.values, self.axis)
+            if not self.gpu:
+                func = parallelize((None, across), across, self.parallel)(sp.sosfilt)
+            data = func(*args)
         else:
-            func = parallelize(
-                (None, across, None, across + 1), (across, across + 1), self.parallel
-            )(sp.sosfilt)
-            data, zf = func(self.sos, da.values, self.axis, self.zi)
-            self.zi = State(zf)
+            if not self.gpu:
+                func = parallelize(
+                    (None, across, None, across + 1), (across, across + 1), self.parallel
+                )(sp.sosfilt)
+            data, zf = func(*args, self.zi)
+            if self.gpu:
+                data = data.get()
+                self.zi = State(cp.swapaxes(zf, 0, 1)) # Fix CuPy's axis=0 permutation bug: (4, 3, 10000) -> (3, 4, 10000) # let's be cautious here... 
+            else:
+                self.zi = State(zf)
         return da.copy(data=data)
 
-
+    
 class DownSample(Atom):
     """
     Stateful integer downsampling by selecting every *factor*-th sample.
