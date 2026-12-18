@@ -14,7 +14,7 @@ import numpy as np
 import pandas as pd
 from numba import njit
 
-from ..coordinates import Coordinate, get_sampling_interval
+from ..coordinates import get_sampling_interval
 from ..core import DataArray, concat, concat_coords
 from ..parallel import get_workers_count, parallelize
 from .core import Atom, State, atomized
@@ -222,8 +222,8 @@ class Trigger(Atom):
         - "value": A float array indicating the value of the last triggered value for
           each lane.
         - "offset": An integer indicating the offset of the chunk.
-        - "coord": An InterpCoordinate containing coordinate information along 'dim' up
-          to the last processed chunk.
+        - "coord": The coordinate along 'dim' up to the last processed chunk, of the
+          same type as the input's (it starts as an empty slice of it).
         - "annotations": The resolved pick columns, one ``(name, axis, source)``
           triple each.
 
@@ -245,7 +245,7 @@ class Trigger(Atom):
         self.index = State(np.zeros(self.shape, dtype=int))
         self.value = State(np.zeros(self.shape, dtype=float))
         self.offset = State(0)
-        self.coord = State(Coordinate({"tie_indices": [], "tie_values": []}, self.dim))
+        self.coord = State(cft.coords[self.dim][:0])
         self.annotations = State(self._annotations(cft))
         self.labels = State({})
 

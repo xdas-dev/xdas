@@ -140,6 +140,15 @@ class SampledCoordinate(AxisCoordinate, ctype="sampled"):
                 raise ValueError(
                     "`sampling_interval` must be timedelta64 for datetime64 `tie_values`"
                 )
+            if dtype is None and np.issubdtype(tie_values.dtype, np.datetime64):
+                # A step finer than the start values' resolution (a 10 ms step
+                # from a start given to the second) refines the resolution
+                # rather than being truncated to zero by it.
+                tie_values = tie_values.astype(
+                    np.result_type(
+                        tie_values.dtype, np.asarray(sampling_interval).dtype
+                    )
+                )
 
             # sampling_denominator
             if not np.ndim(sampling_denominator) == 0:
@@ -406,15 +415,10 @@ class SampledCoordinate(AxisCoordinate, ctype="sampled"):
     def _slice(self, slc):
         start, stop, step = slc.start, slc.stop, slc.step
 
-        # align stop
-        stop += (start - stop) % step  # TODO: check for negative step
-
-        # get relative start and stop within each tie
+        # get relative start and exclusive stop within each segment
         q, r = np.divmod(start - self.tie_indices, step)
         lo = np.maximum(q, 0) * step + r
-
-        q, r = np.divmod(self.tie_indices + self.tie_lengths - stop, step)
-        hi = self.tie_lengths - np.maximum(q, 0) * step + r
+        hi = np.minimum(stop - self.tie_indices, self.tie_lengths)
 
         # filter empty segments
         mask = hi > lo
@@ -428,7 +432,7 @@ class SampledCoordinate(AxisCoordinate, ctype="sampled"):
         # local anchor, can land up to a tick away from a full re-derivation
         # against the parent -- accepted as sub-resolution, per D3.
         tie_values = self._get_value(self.tie_indices[mask] + lo)
-        tie_lengths = (hi - lo) // step
+        tie_lengths = (hi - lo + step - 1) // step
         numerator, denominator = self._sampling_ratio
 
         # build new coordinate

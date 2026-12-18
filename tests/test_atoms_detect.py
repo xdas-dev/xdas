@@ -418,6 +418,21 @@ class TestChunkSemantics:
             Trigger(thresh=0.8), self.cft(), {"time": size}
         )
 
+    @pytest.mark.parametrize("size", [7, 13, 40])
+    def test_sampled_time_coordinate_is_invariant(self, size):
+        # Regression: the accumulated coordinate started as an empty
+        # InterpCoordinate, which a SampledCoordinate chunk cannot extend.
+        cft = self.cft()
+        time = xd.SampledCoordinate.from_block(
+            np.datetime64("2026-01-01T00:00:00"),
+            cft.sizes["time"],
+            np.timedelta64(10, "ms"),
+        )
+        cft = xd.DataArray(
+            cft.values, {"time": time, "distance": cft.coords["distance"]}, cft.dims
+        )
+        xd.testing.assert_chunk_invariant(Trigger(thresh=0.8), cft, {"time": size})
+
     def test_a_single_lane_is_invariant(self):
         xd.testing.assert_chunk_invariant(
             Trigger(thresh=0.8), self.cft(nlanes=1), {"time": 7}

@@ -199,6 +199,32 @@ class TestVirtualStack:
         with pytest.raises(IndexError, match="is out of bounds"):
             stack[:, -4]
 
+    def test_getitem_slice_boundaries(self, sources_from_data):
+        # every start/stop, including those landing on source boundaries (#97)
+        sources, data = sources_from_data
+        stack = VirtualStack(sources)
+        n = data.shape[0]
+        for start in range(-n - 1, n + 2):
+            for stop in range(-n - 1, n + 2):
+                sliced = stack[start:stop]
+                expected = data[start:stop]
+                assert sliced.shape == expected.shape
+                assert array_identical(sliced, expected)
+                if expected.size:
+                    assert all(source.shape[0] > 0 for source in sliced.sources)
+
+    def test_getitem_boundary_many_sources(self, tmp_path):
+        # HDF5 >= 2.0 indexes many mappings in an r-tree that rejects empty ones
+        data = np.arange(120).reshape(60, 2)
+        sources = []
+        for index, chunk in enumerate(np.split(data, 60)):
+            with h5py.File(tmp_path / f"{index}.h5", "w") as file:
+                sources.append(VirtualSource(file.create_dataset("data", data=chunk)))
+        stack = VirtualStack(sources)
+        assert array_identical(stack[:59], data[:59])
+        empty = VirtualStack([sources[0], sources[1][:0], *sources[2:]])
+        assert array_identical(empty, data[np.arange(60) != 1])
+
     def test_to_dataset(self, sources_from_data, shared_path):
         sources, data = sources_from_data
         stack = VirtualStack(sources)

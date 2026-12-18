@@ -71,7 +71,6 @@ class VirtualArray(VirtualBackend, vtype="hdf5"):
         file._variables[name] = variable
         variable._attach_dim_scales()
         variable._attach_coords()
-        variable._ensure_dim_id()
         return variable
 
 
@@ -123,8 +122,12 @@ class VirtualStack(VirtualArray):
                     raise NotImplementedError(
                         "cannot make stepped slicing along stacked dimension."
                     )
-                isrc_start, isrc_stop = (
-                    np.searchsorted(div_points[:-1], [start, stop], side="right") - 1
+                stop = max(stop, start)
+                isrc_start = np.searchsorted(div_points[:-1], start, side="right") - 1
+                # source holding the last selected sample: a stop on a boundary
+                # must not drag in an empty slice of the next source (#97)
+                isrc_stop = max(
+                    np.searchsorted(div_points[1:], stop, side="left"), isrc_start
                 )
                 irel_start, irel_stop = (
                     np.array([start, stop]) - div_points[[isrc_start, isrc_stop]]
@@ -243,6 +246,9 @@ class VirtualStack(VirtualArray):
         ndim = self.ndim
         index = 0
         for source in self._sources:
+            # empty mappings break HDF5 >= 2.0 virtual datasets (#97)
+            if 0 in source.shape:
+                continue
             slc = tuple(
                 (
                     slice(index, index := index + source.shape[self._axis])
