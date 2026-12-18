@@ -1062,7 +1062,7 @@ class TestDataArrayWriterTemplate:
         assert _list_files(tmp_path) == ["000000000"]  # raised before cleanup
         for dim, chunk in [("first", da.transpose("distance", "time")), ("last", da)]:
             dw = xp.DataArrayWriter(tmp_path, dim=dim, template=DAILY)
-            with pytest.raises(TypeError, match="chunked dimension 'distance'"):
+            with pytest.raises(ValueError, match="along 'distance'"):
                 dw.submit(chunk)
             dw.shutdown()
 
@@ -1133,10 +1133,12 @@ class TestDataArrayWriterTemplate:
             xp.DataArrayWriter(tmp_path, template=template)
         assert _list_files(tmp_path) == ["000000000"]
 
-    @pytest.mark.parametrize("dim", ["tme", "distance"])
-    def test_not_a_datetime_coordinate(self, tmp_path, dim):
+    @pytest.mark.parametrize(
+        "dim, found", [("tme", "no coordinate"), ("distance", "float64")]
+    )
+    def test_not_a_datetime_coordinate(self, tmp_path, dim, found):
         template = f"{{{dim}:%Y}}_{{index:09d}}"
         dw = xp.DataArrayWriter(tmp_path, dim=dim, template=template)
-        with pytest.raises(TypeError, match="datetime64 coordinate"):
+        with pytest.raises(TypeError, match=f"datetime64 values, got {found}"):
             dw.submit(_make_chunk())
         dw.shutdown()

@@ -791,6 +791,7 @@ def get_writer(out, chunk, chunk_dim="time"):
     if isinstance(chunk, DataArray):
         dirpath, template = _split_template(spec)
         if template:
+            _get_starts(chunk, template, chunk_dim)  # fail before any cleanup
             return DataArrayWriter(
                 dirpath, create_dirs=True, dim=chunk_dim, template=template
             )
@@ -1178,6 +1179,27 @@ def _compile_template(template):
         raise ValueError(f"invalid `template` {template!r}: {e}")
 
 
+def _get_starts(chunk, template, dim):
+    """Return the start time of *chunk* along *dim* if *template* asks for it."""
+    values = {}
+    for name in _compile_template(template)[1]:
+        if dim in ("first", "last"):
+            dim = chunk.dims[chunk.get_axis_num(dim)]
+        if name != dim:
+            raise ValueError(
+                f"`template` uses {{{name}}} but chunks follow each other along {dim!r}"
+            )
+        coord = np.ravel(chunk.coords[name].values) if name in chunk.coords else None
+        if coord is None or not np.issubdtype(coord.dtype, np.datetime64):
+            raise TypeError(
+                f"{{{name}}} in `template` needs datetime64 values, got "
+                f"{'no coordinate' if coord is None else coord.dtype}; "
+                "use '{index:09d}' instead"
+            )
+        values[name] = coord[0].astype("datetime64[us]").item()
+    return values
+
+
 class DataArrayWriter:
     """
     A class to handle chunked data egress.
@@ -1259,8 +1281,8 @@ class DataArrayWriter:
             raise OSError(f"no directory {dirpath}")
         if mode not in ("overwrite", "append"):
             raise ValueError(f"`mode` must be 'overwrite' or 'append', got {mode!r}")
-        _, self._fields = _compile_template(template)
-        if dim not in ("first", "last") and self._fields - {dim}:
+        _, fields = _compile_template(template)
+        if dim not in ("first", "last") and fields - {dim}:
             raise ValueError(f"`template` can only use {{index}} and {{{dim}}}")
         existing = self._find_chunks(dirpath, self._DEFAULT_TEMPLATE)
         existing |= self._find_chunks(dirpath, template)
@@ -1297,19 +1319,9 @@ class DataArrayWriter:
 
     def _get_path(self, chunk):
         """Return the path of the next chunk file."""
-        values = {"index": self._count}
-        for name in self._fields:
-            dim = self.dim
-            if dim in ("first", "last"):
-                dim = chunk.dims[chunk.get_axis_num(dim)]
-            coord = chunk.coords[name].values if name in chunk.coords else None
-            if name != dim or not np.issubdtype(np.asarray(coord).dtype, np.datetime64):
-                raise TypeError(
-                    f"`template` uses {{{name}}}, which is not the chunked dimension "
-                    f"{dim!r} with a datetime64 coordinate"
-                )
-            values[name] = np.ravel(coord)[0].astype("datetime64[us]").item()
-        path = os.path.join(self.dirpath, self.template.format(**values))
+        starts = _get_starts(chunk, self.template, self.dim)
+        name = self.template.format(index=self._count, **starts)
+        path = os.path.join(self.dirpath, name)
         # Pending writes may not be on disk yet.
         if path in self._paths or os.path.exists(path):
             raise FileExistsError(

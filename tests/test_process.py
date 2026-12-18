@@ -189,6 +189,21 @@ class TestSinkDispatch:
         day = da["time"][0].values.astype("datetime64[us]").item()
         assert (tmp_path / "out" / f"{day:CN_%Y/%j}_000.nc").exists()
 
+    def test_unusable_template_keeps_previous_files(self, da, pipeline, tmp_path):
+        pipeline.process(da, out=tmp_path, chunks={"time": 30})
+        files = sorted(tmp_path.iterdir())
+        da["time"] = xd.Coordinate(
+            {
+                "tie_indices": [0, 100],
+                "tie_values": [0.0, 1.0],
+                "sampling_interval": 0.01,
+            }
+        )
+        out = tmp_path / "{time:%Y}_{index:09d}"
+        with pytest.raises(TypeError, match="got float64; use"):
+            pipeline.process(da, out=out, chunks={"time": 30})
+        assert sorted(tmp_path.iterdir()) == files
+
     def test_relative_template(self, da, pipeline, tmp_path, monkeypatch):
         monkeypatch.chdir(tmp_path)
         pipeline.process(da, out="{index:03d}.nc", chunks={"time": 30})
