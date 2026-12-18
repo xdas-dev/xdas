@@ -138,6 +138,18 @@ dw = DataArrayWriter("output")
 chunked = process(pipeline, dl, dw)
 ```
 
+Chunk files are numbered by default. Pass a `template` to name them after the
+time of their first sample, here in one folder per day:
+
+```python
+dw = DataArrayWriter(
+    "output", dim="time", template="{time:%Y-%m-%d/%H%M%S}_{index:09d}"
+)  # output/2023-01-01/120000_000000042
+```
+
+`{index}` can be left out, but two chunks starting within the same second would
+then share a name, which raises an error rather than overwriting the first one.
+
 ```{code-cell}
 :tags: [remove-cell]
 

@@ -1012,3 +1012,130 @@ class TestRealTimeLoader:
         loader.queue.put(None)
         with pytest.raises(StopIteration):
             next(loader)
+
+
+DAILY = "{time:%Y-%m-%d/%H%M%S}_{index:09d}"
+
+
+def _make_chunk(n=100, dim="time"):
+    t0 = np.datetime64("2023-01-01T23:59:59", "ns")
+    t = t0 + np.arange(n) * np.timedelta64(10, "ms")
+    return xd.DataArray(np.random.rand(n, 4), {dim: t, "distance": np.arange(4.0)})
+
+
+def _list_files(path):
+    return sorted(
+        p.relative_to(path).as_posix() for p in path.rglob("*") if p.is_file()
+    )
+
+
+class TestDataArrayWriterTemplate:
+    def write(self, path, chunks, **kwargs):
+        dw = xp.DataArrayWriter(path, **kwargs)
+        for chunk in chunks:
+            dw.submit(chunk)
+        return dw.result()
+
+    def test_same_second_and_midnight(self, tmp_path):
+        da = _make_chunk(200)
+        chunks = [da.isel(time=slice(i, i + 50)) for i in range(0, 200, 50)]
+        out = self.write(tmp_path, chunks, template=DAILY)
+        np.testing.assert_array_equal(out.values, da.values)
+        assert _list_files(tmp_path) == [
+            "2023-01-01/235959_000000000",
+            "2023-01-01/235959_000000001",
+            "2023-01-02/000000_000000002",
+            "2023-01-02/000000_000000003",
+        ]
+
+    def test_other_names_prefix_and_extension(self, tmp_path):
+        da = _make_chunk(dim="t")
+        out = self.write(tmp_path, [da], template="{t:%Y/%j}/CN_{index:03d}.nc")
+        np.testing.assert_array_equal(out.values, da.values)
+        assert _list_files(tmp_path) == ["2023/001/CN_000.nc"]
+
+    def test_field_must_be_the_chunked_dim(self, tmp_path):
+        da = _make_chunk()
+        self.write(tmp_path, [da])
+        with pytest.raises(ValueError, match="can only use"):
+            xp.DataArrayWriter(tmp_path, dim="distance", template=DAILY)
+        assert _list_files(tmp_path) == ["000000000"]  # raised before cleanup
+        for dim, chunk in [("first", da.transpose("distance", "time")), ("last", da)]:
+            dw = xp.DataArrayWriter(tmp_path, dim=dim, template=DAILY)
+            with pytest.raises(TypeError, match="chunked dimension 'distance'"):
+                dw.submit(chunk)
+            dw.shutdown()
+
+    def test_scalar_coordinate(self, tmp_path):
+        da = _make_chunk().isel(time=0)
+        self.write(tmp_path, [da], dim="time", template=DAILY)
+        assert _list_files(tmp_path) == ["2023-01-01/235959_000000000"]
+
+    @pytest.mark.parametrize("first", ["{index:09d}", DAILY])
+    def test_rerun(self, tmp_path, first):
+        da = _make_chunk()
+        self.write(tmp_path, [da, da], template=first)
+        self.write(tmp_path, [da], template=DAILY, mode="append")
+        files = _list_files(tmp_path)
+        assert len(files) == 3
+        assert "2023-01-01/235959_000000002" in files
+        self.write(tmp_path, [da], template=DAILY)
+        assert _list_files(tmp_path) == ["2023-01-01/235959_000000000"]
+
+    def test_without_index(self, tmp_path):
+        da = _make_chunk(200)
+        chunks = [da.isel(time=slice(0, 100)), da.isel(time=slice(100, 200))]
+        template = "{time:%Y-%m-%d/%H%M%S}.nc"
+        expected = ["2023-01-01/235959.nc", "2023-01-02/000000.nc"]
+        for _ in range(2):  # the second run clears the first
+            out = self.write(tmp_path, chunks, template=template)
+            np.testing.assert_array_equal(out.values, da.values)
+            assert _list_files(tmp_path) == expected
+
+    def test_collision_between_pending_chunks(self, tmp_path):
+        da = _make_chunk()
+        dw = xp.DataArrayWriter(tmp_path, max_buffers=2, template="{time:%H%M%S}")
+        dw.submit(da.isel(time=slice(0, 50)))
+        with pytest.raises(FileExistsError, match="{index:09d}"):
+            dw.submit(da.isel(time=slice(50, 100)))
+        np.testing.assert_array_equal(dw.result().values, da.values[:50])
+
+    def test_collision_with_previous_run(self, tmp_path):
+        da = _make_chunk()
+        self.write(tmp_path, [da], template="{time:%H%M%S}")
+        dw = xp.DataArrayWriter(tmp_path, template="{time:%H%M%S}", mode="append")
+        with pytest.raises(FileExistsError, match="already exists"):
+            dw.submit(da + 1)
+        dw.shutdown()
+        out = xd.open_dataarray(tmp_path / "235959")
+        np.testing.assert_array_equal(out.values, da.values)
+
+    @pytest.mark.parametrize(
+        "template",
+        [
+            "{index}",
+            "{index:9d}",
+            "{index:09d}_{index:09d}",
+            "{index!r:09d}",
+            "{:09d}",
+            "{time.year}_{index:09d}",
+            "{time}_{index:09d}",
+            "{time:%B}_{index:09d}",
+            "/{index:09d}",
+            "../{index:09d}",
+            "{time:../%Y}_{index:09d}",
+        ],
+    )
+    def test_invalid_template_keeps_files(self, tmp_path, template):
+        self.write(tmp_path, [_make_chunk()])
+        with pytest.raises(ValueError, match="template"):
+            xp.DataArrayWriter(tmp_path, template=template)
+        assert _list_files(tmp_path) == ["000000000"]
+
+    @pytest.mark.parametrize("dim", ["tme", "distance"])
+    def test_not_a_datetime_coordinate(self, tmp_path, dim):
+        template = f"{{{dim}:%Y}}_{{index:09d}}"
+        dw = xp.DataArrayWriter(tmp_path, dim=dim, template=template)
+        with pytest.raises(TypeError, match="datetime64 coordinate"):
+            dw.submit(_make_chunk())
+        dw.shutdown()

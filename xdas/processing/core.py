@@ -11,6 +11,7 @@ machinery.
 
 import os
 import re
+import string
 import time
 import warnings
 from concurrent.futures import ThreadPoolExecutor
@@ -20,7 +21,6 @@ from queue import Queue
 from tempfile import TemporaryDirectory
 
 import numpy as np
-import datetime
 import obspy
 import pandas as pd
 import zmq
@@ -1120,6 +1120,41 @@ class Handler(FileSystemEventHandler):
         self.queue.put(da.load())
 
 
+# Number of digits of each date code allowed in a chunk file template.
+_DATE_CODES = {"Y": 4, "m": 2, "d": 2, "j": 3, "H": 2, "M": 2, "S": 2, "f": 6}
+
+
+def _compile_template(template):
+    """Return the regex of the files named by *template* and its date fields."""
+    regex, fields = "", set()
+    try:
+        for literal, name, spec, conversion in string.Formatter().parse(template):
+            regex += re.escape(literal)
+            if name is None:
+                continue
+            if conversion or not name.isidentifier():
+                raise ValueError(f"invalid field {name!r}")
+            if name == "index":
+                width = re.fullmatch(r"0(\d+)d", spec)
+                if not width:
+                    raise ValueError("`{index}` must be zero-padded as '{index:09d}'")
+                regex += rf"(?P<index>\d{{{width[1]},}})"
+            else:
+                if "%" not in spec:
+                    raise ValueError(f"`{{{name}}}` needs date codes")
+                regex += re.sub(
+                    "%(.)", lambda m: rf"\d{{{_DATE_CODES[m[1]]}}}", re.escape(spec)
+                )
+                fields.add(name)
+        if os.path.isabs(template) or ".." in template:
+            raise ValueError("it must stay inside `dirpath`")
+        return re.compile(regex), fields
+    except KeyError as e:
+        raise ValueError(f"invalid `template` {template!r}: no date code %{e.args[0]}")
+    except (ValueError, re.error) as e:
+        raise ValueError(f"invalid `template` {template!r}: {e}")
+
+
 class DataArrayWriter:
     """
     A class to handle chunked data egress.
@@ -1155,10 +1190,14 @@ class DataArrayWriter:
         pipeline at the same `dirpath` reflects only the new run. With
         ``"append"``, existing chunk files are kept and new ones continue
         the numbering, so a rerun accumulates onto the previous output.
-    format: {"time", "number"}, default="time"
-        With ``"time"``, chunk files are named after their time.
-        With ``"number"``, chunk files are named after their chunk number.
-
+    template : str, default="{index:09d}"
+        Path of each chunk file, relative to `dirpath`. ``{index:09d}`` is the
+        chunk number. The name of the chunked dimension `dim`, if datetime64,
+        gives the time of the first sample: ``"{time:%Y-%m-%d/%H%M%S}.nc"``
+        writes ``2023-01-01/120000.nc``. The date codes are ``%Y``, ``%m``,
+        ``%d``, ``%j``, ``%H``, ``%M``, ``%S`` and ``%f``. A name already taken
+        raises a `FileExistsError`, which ``{index:09d}`` prevents. `mode`
+        applies to any file named after this template or the default one.
 
     Examples
     --------
@@ -1176,7 +1215,7 @@ class DataArrayWriter:
 
     """
 
-    _CHUNK_NAME_RE = re.compile(r"^\d{9}$")
+    _DEFAULT_TEMPLATE = "{index:09d}"
 
     def __init__(
         self,
@@ -1188,7 +1227,7 @@ class DataArrayWriter:
         dim="first",
         pool="threads",
         mode="overwrite",
-        format="number",
+        template=_DEFAULT_TEMPLATE,
     ):
         dirpath = str(dirpath) if isinstance(dirpath, Path) else dirpath
         if create_dirs:
@@ -1197,15 +1236,17 @@ class DataArrayWriter:
             raise OSError(f"no directory {dirpath}")
         if mode not in ("overwrite", "append"):
             raise ValueError(f"`mode` must be 'overwrite' or 'append', got {mode!r}")
-        existing = sorted(
-            name for name in os.listdir(dirpath) if self._CHUNK_NAME_RE.match(name)
-        )
+        _, self._fields = _compile_template(template)
+        if dim not in ("first", "last") and self._fields - {dim}:
+            raise ValueError(f"`template` can only use {{index}} and {{{dim}}}")
+        existing = self._find_chunks(dirpath, self._DEFAULT_TEMPLATE)
+        existing |= self._find_chunks(dirpath, template)
         if mode == "overwrite":
-            for name in existing:
-                os.remove(os.path.join(dirpath, name))
+            for path in existing:
+                os.remove(path)
             count = 0
         else:
-            count = int(existing[-1]) + 1 if existing else 0
+            count = max(existing.values(), default=-1) + 1
         self.dirpath = dirpath
         self.dim = dim
         self.encoding = encoding
@@ -1217,7 +1258,42 @@ class DataArrayWriter:
         self._futures = []
         self._results = []
         self._count = count
-        self._format = format
+        self.template = template
+        self._paths = set()
+
+    @staticmethod
+    def _find_chunks(dirpath, template):
+        """Map the files of *dirpath* named by *template* to their chunk number."""
+        regex, _ = _compile_template(template)
+        chunks = {}
+        for path in Path(dirpath).glob("/".join("*" * (template.count("/") + 1))):
+            match = regex.fullmatch(path.relative_to(dirpath).as_posix())
+            if match:
+                chunks[path] = int(match.groupdict().get("index", -1))
+        return chunks
+
+    def _get_path(self, chunk):
+        """Return the path of the next chunk file."""
+        values = {"index": self._count}
+        for name in self._fields:
+            dim = self.dim
+            if dim in ("first", "last"):
+                dim = chunk.dims[chunk.get_axis_num(dim)]
+            coord = chunk.coords[name].values if name in chunk.coords else None
+            if name != dim or not np.issubdtype(np.asarray(coord).dtype, np.datetime64):
+                raise TypeError(
+                    f"`template` uses {{{name}}}, which is not the chunked dimension "
+                    f"{dim!r} with a datetime64 coordinate"
+                )
+            values[name] = np.ravel(coord)[0].astype("datetime64[us]").item()
+        path = os.path.join(self.dirpath, self.template.format(**values))
+        # Pending writes may not be on disk yet.
+        if path in self._paths or os.path.exists(path):
+            raise FileExistsError(
+                f"chunk file {path!r} already exists, add '{{index:09d}}' to `template`"
+            )
+        self._paths.add(path)
+        return path
 
     def submit(self, chunk):
         """
@@ -1237,23 +1313,10 @@ class DataArrayWriter:
             future = self._futures.pop(0)
             result = future.result()
             self._results.append(result)
-        if self._format == "time":
-          try:
-            date = np.datetime64(np.datetime_as_string(chunk["time"][0])).astype("datetime64[us]").astype(datetime.datetime)
-          except Exception as e:
-            raise TypeError(f"Requested format {self._format} not available in chunk. chunk.dims = {chunk.dims}. Error is: {e}")
-          day = date.date().strftime("%Y-%m-%d")
-          day_time = date.strftime("%H%M%S")
-          day_path = os.path.join(self.dirpath, day)
-          os.makedirs(day_path, exist_ok=True)
-          path = os.path.join(day_path, day_time)
-        elif self._format == "number":
-          path = os.path.join(self.dirpath, f"{self._count:09d}")
-        else:
-          raise TypeError(f"Output format '{self._format}' not recognized.")
+        path = self._get_path(chunk)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
         self._futures.append(self._executor.submit(_dump, chunk, path, self.encoding))
         self._count += 1
-        
 
     def write(self, chunk):
         """Alias for :meth:`submit`."""
