@@ -108,6 +108,7 @@ and on the destination it is given:
 | --- | --- |
 | `None` | the output chunks are accumulated and returned |
 | a directory | written there, joined along the chunked dimension |
+| a directory and a template | same, the chunk files being named after the template |
 | a `*.csv` file | appended to, for pipelines that emit tables |
 | `"tcp://..."` | published over ZeroMQ |
 | a writer instance | used as configured |
@@ -137,6 +138,24 @@ dl = DataArrayLoader(da, chunks={"time": 100})
 dw = DataArrayWriter("output")
 chunked = process(pipeline, dl, dw)
 ```
+
+Chunk files are numbered by default. Pass a `template` to name them after the
+time of their first sample, here in one folder per day:
+
+```python
+template = "{time:%Y-%m-%d/%H%M%S}_{index:09d}"
+dw = DataArrayWriter("output", dim="time", template=template)
+# output/2023-01-01/120000_000000042
+```
+
+or put it directly in `out`, a collection then getting one folder per leaf:
+
+```python
+pipeline.process(da, chunks={"time": 100}, out=f"output/{template}")
+```
+
+`{index}` can be left out, but two chunks starting within the same second would
+then share a name, which raises an error rather than overwriting the first one.
 
 ```{code-cell}
 :tags: [remove-cell]

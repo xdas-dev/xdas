@@ -824,7 +824,10 @@ class Atom(np.lib.mixins.NDArrayOperatorsMixin):
             returns the joined result (size-guarded); a path is matched with
             the first output chunk (directory for DataArray or Stream
             chunks, ``*.csv`` for DataFrames, ``"tcp://..."`` to publish); a
-            writer instance passes through. Walking a collection, a file, a
+            directory may end with a template naming the chunk files, e.g.
+            ``"output/{time:%Y-%m-%d/%H%M%S}_{index:09d}"`` (see
+            :class:`~xdas.processing.DataArrayWriter`); a writer instance
+            passes through. Walking a collection, a file, a
             URL or a writer instance is shared by every leaf while a
             directory fans out into one subdirectory per leaf.
         chunks : dict or "auto", optional

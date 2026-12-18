@@ -7,6 +7,9 @@ Changes that break existing code are flagged **Breaking**.
 
 ## [Unreleased]
 
+### Added
+- `DataArrayWriter` accepts a `template` to name its chunk files, e.g. `"{time:%Y-%m-%d/%H%M%S}_{index:09d}"` to group them by day and show their start time. The template can also end the `out` path of `process`, e.g. `out="output/{time:%Y-%m-%d}_{index:09d}"`, a collection then getting one folder per leaf. The default stays the chunk number (@aurelienfalco, @atrabattoni).
+
 ## [0.2.11] - 2026-12-15
 
 ### Fixed

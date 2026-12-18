@@ -11,6 +11,7 @@ machinery.
 
 import os
 import re
+import string
 import time
 import warnings
 from concurrent.futures import ThreadPoolExecutor
@@ -168,7 +169,9 @@ def process(atom, source, out=None, chunks=None, until=None, merge=True):
         or a ready writer is *shared* by every leaf — one table for the
         whole collection, the tree-path columns keeping the rows apart —
         while a directory fans out, one subdirectory per leaf mirroring the
-        tree path (see :class:`_CollectionSink`).
+        tree path (see :class:`_CollectionSink`). A directory may be followed
+        by the `template` of a :class:`DataArrayWriter`, e.g.
+        ``"output/{time:%Y-%m-%d/%H%M%S}_{index:09d}"``.
     chunks : dict or "auto", optional
         Chunk sizes for DataArray sources, e.g. ``{"time": 1000}``.
         ``"auto"`` (the default for virtual sources) aligns chunk boundaries
@@ -583,7 +586,10 @@ class _CollectionSink:
             self.shared = _SharedWriter(out)
         elif isinstance(out, (str, Path)):
             spec = str(out)
-            if re.match(r"[a-z0-9+.-]+://", spec) or Path(spec).suffix:
+            spec, template = _split_template(spec)
+            if re.match(r"[a-z0-9+.-]+://", spec) or (
+                Path(spec).suffix and template is None
+            ):
                 self.shared = _SharedWriter(out)
         else:
             raise TypeError(f"cannot infer a writer from `out` of type {type(out)}")
@@ -597,7 +603,9 @@ class _CollectionSink:
         # keyed on the keys themselves, not on the annotation path: an
         # unnamed level contributes no column but still needs its own
         # directory, or its leaves would overwrite one another
-        return os.path.join(str(self.out), *(str(key) for key in where))
+        dirpath, template = _split_template(str(self.out))
+        parts = [str(key) for key in where] + ([template] if template else [])
+        return os.path.join(dirpath, *parts)
 
     def result(self, tree):
         """Return the walk's answer, given its walked *tree* of leaf results."""
@@ -729,6 +737,15 @@ def get_source(source, chunks=None):
     )
 
 
+def _split_template(spec):
+    """Split an out spec into its directory and its chunk file template, if any."""
+    head, brace, tail = Path(spec).as_posix().partition("{")
+    if not brace or "://" in spec:
+        return spec, None
+    dirpath, sep, prefix = head.rpartition("/")
+    return dirpath + sep or ".", prefix + brace + tail
+
+
 def get_writer(out, chunk, chunk_dim="time"):
     """
     Resolve a :func:`process` output spec into a writer.
@@ -772,6 +789,12 @@ def get_writer(out, chunk, chunk_dim="time"):
             )
         return SINK_SCHEMES[scheme](spec)
     if isinstance(chunk, DataArray):
+        dirpath, template = _split_template(spec)
+        if template:
+            _get_starts(chunk, template, chunk_dim)  # fail before any cleanup
+            return DataArrayWriter(
+                dirpath, create_dirs=True, dim=chunk_dim, template=template
+            )
         if Path(spec).suffix:
             raise ValueError(
                 f"cannot write DataArray chunks to {spec!r}: pass a directory "
@@ -1119,6 +1142,64 @@ class Handler(FileSystemEventHandler):
         self.queue.put(da.load())
 
 
+# Number of digits of each date code allowed in a chunk file template.
+_DATE_CODES = {"Y": 4, "m": 2, "d": 2, "j": 3, "H": 2, "M": 2, "S": 2, "f": 6}
+
+
+def _compile_template(template):
+    """Return the regex of the files named by *template* and its date fields."""
+    regex, fields = "", set()
+    try:
+        for literal, name, spec, conversion in string.Formatter().parse(template):
+            regex += re.escape(literal)
+            if name is None:
+                continue
+            if conversion or not name.isidentifier():
+                raise ValueError(f"invalid field {name!r}")
+            if name == "index":
+                width = re.fullmatch(r"0(\d+)d", spec)
+                if not width:
+                    raise ValueError("`{index}` must be zero-padded as '{index:09d}'")
+                regex += rf"(?P<index>\d{{{width[1]},}})"
+            else:
+                if "%" not in spec:
+                    raise ValueError(f"`{{{name}}}` needs date codes")
+                regex += re.sub(
+                    "%(.)", lambda m: rf"\d{{{_DATE_CODES[m[1]]}}}", re.escape(spec)
+                )
+                fields.add(name)
+        # On Windows, a path starting with a slash is not reported as absolute.
+        rooted = template.startswith(("/", "\\")) or os.path.isabs(template)
+        if rooted or ".." in template:
+            raise ValueError("it must stay inside `dirpath`")
+        return re.compile(regex), fields
+    except KeyError as e:
+        raise ValueError(f"invalid `template` {template!r}: no date code %{e.args[0]}")
+    except (ValueError, re.error) as e:
+        raise ValueError(f"invalid `template` {template!r}: {e}")
+
+
+def _get_starts(chunk, template, dim):
+    """Return the start time of *chunk* along *dim* if *template* asks for it."""
+    values = {}
+    for name in _compile_template(template)[1]:
+        if dim in ("first", "last"):
+            dim = chunk.dims[chunk.get_axis_num(dim)]
+        if name != dim:
+            raise ValueError(
+                f"`template` uses {{{name}}} but chunks follow each other along {dim!r}"
+            )
+        coord = np.ravel(chunk.coords[name].values) if name in chunk.coords else None
+        if coord is None or not np.issubdtype(coord.dtype, np.datetime64):
+            raise TypeError(
+                f"{{{name}}} in `template` needs datetime64 values, got "
+                f"{'no coordinate' if coord is None else coord.dtype}; "
+                "use '{index:09d}' instead"
+            )
+        values[name] = coord[0].astype("datetime64[us]").item()
+    return values
+
+
 class DataArrayWriter:
     """
     A class to handle chunked data egress.
@@ -1154,6 +1235,14 @@ class DataArrayWriter:
         pipeline at the same `dirpath` reflects only the new run. With
         ``"append"``, existing chunk files are kept and new ones continue
         the numbering, so a rerun accumulates onto the previous output.
+    template : str, default="{index:09d}"
+        Path of each chunk file, relative to `dirpath`. ``{index:09d}`` is the
+        chunk number. The name of the chunked dimension `dim`, if datetime64,
+        gives the time of the first sample: ``"{time:%Y-%m-%d/%H%M%S}.nc"``
+        writes ``2023-01-01/120000.nc``. The date codes are ``%Y``, ``%m``,
+        ``%d``, ``%j``, ``%H``, ``%M``, ``%S`` and ``%f``. A name already taken
+        raises a `FileExistsError`, which ``{index:09d}`` prevents. `mode`
+        applies to any file named after this template or the default one.
 
     Examples
     --------
@@ -1171,7 +1260,7 @@ class DataArrayWriter:
 
     """
 
-    _CHUNK_NAME_RE = re.compile(r"^\d{9}$")
+    _DEFAULT_TEMPLATE = "{index:09d}"
 
     def __init__(
         self,
@@ -1183,6 +1272,7 @@ class DataArrayWriter:
         dim="first",
         pool="threads",
         mode="overwrite",
+        template=_DEFAULT_TEMPLATE,
     ):
         dirpath = str(dirpath) if isinstance(dirpath, Path) else dirpath
         if create_dirs:
@@ -1191,15 +1281,17 @@ class DataArrayWriter:
             raise OSError(f"no directory {dirpath}")
         if mode not in ("overwrite", "append"):
             raise ValueError(f"`mode` must be 'overwrite' or 'append', got {mode!r}")
-        existing = sorted(
-            name for name in os.listdir(dirpath) if self._CHUNK_NAME_RE.match(name)
-        )
+        _, fields = _compile_template(template)
+        if dim not in ("first", "last") and fields - {dim}:
+            raise ValueError(f"`template` can only use {{index}} and {{{dim}}}")
+        existing = self._find_chunks(dirpath, self._DEFAULT_TEMPLATE)
+        existing |= self._find_chunks(dirpath, template)
         if mode == "overwrite":
-            for name in existing:
-                os.remove(os.path.join(dirpath, name))
+            for path in existing:
+                os.remove(path)
             count = 0
         else:
-            count = int(existing[-1]) + 1 if existing else 0
+            count = max(existing.values(), default=-1) + 1
         self.dirpath = dirpath
         self.dim = dim
         self.encoding = encoding
@@ -1211,6 +1303,32 @@ class DataArrayWriter:
         self._futures = []
         self._results = []
         self._count = count
+        self.template = template
+        self._paths = set()
+
+    @staticmethod
+    def _find_chunks(dirpath, template):
+        """Map the files of *dirpath* named by *template* to their chunk number."""
+        regex, _ = _compile_template(template)
+        chunks = {}
+        for path in Path(dirpath).glob("/".join("*" * (template.count("/") + 1))):
+            match = regex.fullmatch(path.relative_to(dirpath).as_posix())
+            if match:
+                chunks[path] = int(match.groupdict().get("index", -1))
+        return chunks
+
+    def _get_path(self, chunk):
+        """Return the path of the next chunk file."""
+        starts = _get_starts(chunk, self.template, self.dim)
+        name = self.template.format(index=self._count, **starts)
+        path = os.path.join(self.dirpath, name)
+        # Pending writes may not be on disk yet.
+        if path in self._paths or os.path.exists(path):
+            raise FileExistsError(
+                f"chunk file {path!r} already exists, add '{{index:09d}}' to `template`"
+            )
+        self._paths.add(path)
+        return path
 
     def submit(self, chunk):
         """
@@ -1230,7 +1348,8 @@ class DataArrayWriter:
             future = self._futures.pop(0)
             result = future.result()
             self._results.append(result)
-        path = os.path.join(self.dirpath, f"{self._count:09d}")
+        path = self._get_path(chunk)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
         self._futures.append(self._executor.submit(_dump, chunk, path, self.encoding))
         self._count += 1
 
