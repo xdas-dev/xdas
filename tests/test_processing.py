@@ -1122,6 +1122,7 @@ class TestDataArrayWriterTemplate:
             "{time}_{index:09d}",
             "{time:%B}_{index:09d}",
             "/{index:09d}",
+            "\\{index:09d}",
             "../{index:09d}",
             "{time:../%Y}_{index:09d}",
         ],

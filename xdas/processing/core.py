@@ -169,7 +169,9 @@ def process(atom, source, out=None, chunks=None, until=None, merge=True):
         or a ready writer is *shared* by every leaf — one table for the
         whole collection, the tree-path columns keeping the rows apart —
         while a directory fans out, one subdirectory per leaf mirroring the
-        tree path (see :class:`_CollectionSink`).
+        tree path (see :class:`_CollectionSink`). A directory may be followed
+        by the `template` of a :class:`DataArrayWriter`, e.g.
+        ``"output/{time:%Y-%m-%d/%H%M%S}_{index:09d}"``.
     chunks : dict or "auto", optional
         Chunk sizes for DataArray sources, e.g. ``{"time": 1000}``.
         ``"auto"`` (the default for virtual sources) aligns chunk boundaries
@@ -584,7 +586,10 @@ class _CollectionSink:
             self.shared = _SharedWriter(out)
         elif isinstance(out, (str, Path)):
             spec = str(out)
-            if re.match(r"[a-z0-9+.-]+://", spec) or Path(spec).suffix:
+            spec, template = _split_template(spec)
+            if re.match(r"[a-z0-9+.-]+://", spec) or (
+                Path(spec).suffix and template is None
+            ):
                 self.shared = _SharedWriter(out)
         else:
             raise TypeError(f"cannot infer a writer from `out` of type {type(out)}")
@@ -598,7 +603,9 @@ class _CollectionSink:
         # keyed on the keys themselves, not on the annotation path: an
         # unnamed level contributes no column but still needs its own
         # directory, or its leaves would overwrite one another
-        return os.path.join(str(self.out), *(str(key) for key in where))
+        dirpath, template = _split_template(str(self.out))
+        parts = [str(key) for key in where] + ([template] if template else [])
+        return os.path.join(dirpath, *parts)
 
     def result(self, tree):
         """Return the walk's answer, given its walked *tree* of leaf results."""
@@ -730,6 +737,15 @@ def get_source(source, chunks=None):
     )
 
 
+def _split_template(spec):
+    """Split an out spec into its directory and its chunk file template, if any."""
+    head, brace, tail = Path(spec).as_posix().partition("{")
+    if not brace or "://" in spec:
+        return spec, None
+    dirpath, sep, prefix = head.rpartition("/")
+    return dirpath + sep or ".", prefix + brace + tail
+
+
 def get_writer(out, chunk, chunk_dim="time"):
     """
     Resolve a :func:`process` output spec into a writer.
@@ -773,6 +789,11 @@ def get_writer(out, chunk, chunk_dim="time"):
             )
         return SINK_SCHEMES[scheme](spec)
     if isinstance(chunk, DataArray):
+        dirpath, template = _split_template(spec)
+        if template:
+            return DataArrayWriter(
+                dirpath, create_dirs=True, dim=chunk_dim, template=template
+            )
         if Path(spec).suffix:
             raise ValueError(
                 f"cannot write DataArray chunks to {spec!r}: pass a directory "
@@ -1146,7 +1167,9 @@ def _compile_template(template):
                     "%(.)", lambda m: rf"\d{{{_DATE_CODES[m[1]]}}}", re.escape(spec)
                 )
                 fields.add(name)
-        if os.path.isabs(template) or ".." in template:
+        # On Windows, a path starting with a slash is not reported as absolute.
+        rooted = template.startswith(("/", "\\")) or os.path.isabs(template)
+        if rooted or ".." in template:
             raise ValueError("it must stay inside `dirpath`")
         return re.compile(regex), fields
     except KeyError as e:

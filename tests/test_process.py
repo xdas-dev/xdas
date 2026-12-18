@@ -9,6 +9,7 @@ deferred to the first output chunk.
 
 import os
 import threading
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -178,6 +179,20 @@ class TestSinkDispatch:
         result = pipeline.process(da, out=str(tmp_path / "out"), chunks={"time": 30})
         assert np.allclose(result.values, pipeline(da).values)
         assert len(os.listdir(tmp_path / "out")) > 0
+
+    @pytest.mark.parametrize("chunks", [None, {"time": 30}])
+    @pytest.mark.parametrize("aspath", [str, Path])
+    def test_directory_with_template(self, da, pipeline, tmp_path, chunks, aspath):
+        out = aspath(tmp_path / "out" / "CN_{time:%Y/%j}_{index:03d}.nc")
+        result = pipeline.process(da, out=out, chunks=chunks)
+        assert np.allclose(result.values, pipeline(da).values)
+        day = da["time"][0].values.astype("datetime64[us]").item()
+        assert (tmp_path / "out" / f"{day:CN_%Y/%j}_000.nc").exists()
+
+    def test_relative_template(self, da, pipeline, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        pipeline.process(da, out="{index:03d}.nc", chunks={"time": 30})
+        assert (tmp_path / "000.nc").exists()
 
     def test_dataarray_to_file_raises(self, da, pipeline, tmp_path):
         with pytest.raises(ValueError, match="directory"):
@@ -747,6 +762,14 @@ class TestCollectionSinks:
         assert sorted(path.name for path in (out / "N1").iterdir()) == ["C1", "C2"]
         expected = pipeline(dc)
         assert np.allclose(result["N1"]["C1"].values, expected["N1"]["C1"].values)
+
+    def test_a_template_fans_out_to_the_tree_path(self, da, pipeline, tmp_path):
+        dc = xd.DataCollection({"ST01": da, "ST02": da}, "station")
+        out = tmp_path / "out" / "{time:%Y%m%dT%H%M%S}_{index:03d}.nc"
+        result = pipeline.process(dc, out=str(out), chunks={"time": 30})
+        for key in dc:
+            assert np.allclose(result[key].values, pipeline(da).values)
+            assert list((tmp_path / "out" / key).glob("*_000.nc"))
 
     def test_a_folded_sequence_writes_to_one_directory(self, da, pipeline, tmp_path):
         dc = xd.DataCollection({"C1": xd.DataCollection([da], "record")}, "cable")
