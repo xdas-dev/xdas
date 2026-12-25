@@ -908,7 +908,7 @@ def segment_mean_removal(da, limits, window="hann", dim="last"):  # TODO: parall
         win = sp.get_window(window, data.shape[axis])
         shape = tuple(-1 if a == axis else 1 for a in range(data.ndim))
         win = np.reshape(win, shape)
-        ref = np.sum(data * win, axis=axis) / np.sum(win)
+        ref = np.sum(data * win, axis=axis, keepdims=True) / np.sum(win)
         out.loc[key] = out.loc[key].values - ref  # TODO: Add DataArray Arithmetics.
     return out
 

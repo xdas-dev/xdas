@@ -53,6 +53,26 @@ class TestSignal:
         da = xs.segment_mean_removal(da, limits)
         assert np.allclose(da.values, 0)
 
+    def test_segment_mean_removal_not_first_dim(self):
+        nt, nd = 6, 100
+        limits = [0.0, 300.0, 1000.0]
+        level = 1.0 + np.arange(nt)[:, None]
+        data = np.empty((nt, nd))
+        data[:, :30] = level
+        data[:, 30:] = 2.0 * level
+        da = xd.DataArray(
+            data,
+            {"time": 0.1 * np.arange(nt), "distance": 10.0 * np.arange(nd)},
+        )
+        result = xs.segment_mean_removal(da, limits, dim="distance")
+        assert result.dims == ("time", "distance")
+        assert np.allclose(result.values, 0)
+        # same result whatever the order of the dimensions
+        expected = xs.segment_mean_removal(
+            da.transpose("distance", "time"), limits, dim="distance"
+        )
+        assert np.allclose(result.values, expected.values.T)
+
     def test_sliding_window_removal(self):
         n = 100
         d = 5.0
